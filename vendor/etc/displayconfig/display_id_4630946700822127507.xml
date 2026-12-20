@@ -448,4 +448,16 @@
       </brightnessThresholdPoints>
     </darkeningThresholds>
   </ambientBrightnessChangeThresholdsIdle>
+
+  <refreshRate>
+    <lowerBlockingZoneConfigs>
+      <defaultRefreshRate>120</defaultRefreshRate>
+      <blockingZoneThreshold>
+        <displayBrightnessPoint>
+          <lux>-1</lux>
+          <nits>55.0</nits>
+        </displayBrightnessPoint>
+      </blockingZoneThreshold>
+    </lowerBlockingZoneConfigs>
+  </refreshRate>
 </displayConfiguration>

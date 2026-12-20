@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.2.0 (2026-12-20)
+- **Low-brightness 120 Hz blocking zone:** Added Android `DisplayDeviceConfig` `<lowerBlockingZoneConfigs>` locking the panel to **120 Hz** whenever screen brightness is **<= 55.0 nits** (`lux = -1`, ~30% linear brightness / <= ~22 lux dim lighting), eliminating dark-mode OLED gamma-shift flashes when stepping between 60 / 90 / 120 / 144 / 165 Hz at low brightness.
+- Dynamic LTPS refresh-rate switching (60 / 90 / 120 / 144 / 165 Hz) remains **completely unrestricted above 55 nits**.
+- Retains the official ColorOS `PLR110` `expressiveness` curve and the full smooth ramp / debounce / hysteresis tuning **unchanged**.
+
 ## v1.1.0 (2026-12-20)
 - **Official ColorOS `PLR110` `expressiveness` curve:** Mapped all 26 breakpoints across `0–4,000 lux` (`2.5` → `440 nits`) directly from stock ColorOS `PLR110_16.0.10.500 (CN01)` `my_product/vendor/etc/multimedia_display_brightness_config.xml` against the panel's exact 61-point `<screenBrightnessMap>`, with smooth SDR/HBM transition across `7,000–40,000 lux`.
 - Kept the full anti-hunting & smooth ramp buffer (`0.05/s` up, `0.04/s` down, `4–5 s` max duration, `2.5 s / 5 s` debounce, `3 s` short lux horizon, `+6.0 / -2.0 lux` hysteresis floor).
