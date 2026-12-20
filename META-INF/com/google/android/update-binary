@@ -1,0 +1,9 @@
+#!/sbin/sh
+#################
+# Initialization
+#################
+umask 022
+ui_print() { echo "$1"; }
+OUTFD=$2
+ZIPFILE=$3
+. /data/adb/magisk/util_functions.sh 2>/dev/null || true
