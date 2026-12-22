@@ -1,74 +1,83 @@
-# OnePlus Ace 6T (`PLR110`) / OnePlus 15R (`CPH2767`) — Auto-Brightness Fix for AxionOS (`macan`)
+# OnePlus Ace 6T (`PLR110` / `macanc`) — Auto-Brightness & OLED Flicker Fix for AxionOS (`macan`)
 
-A systemless **ReSukiSU / KernelSU / Magisk / APatch** module that fixes **auto-brightness hunting, ping-ponging, and instant eye-hurting brightness flashes** when running **AxionOS (`macan`)** on the **OnePlus Ace 6T (`PLR110`)** and **OnePlus 15R (`CPH2767`)**.
+A systemless **ReSukiSU / KernelSU / Magisk / APatch** module that fixes **auto-brightness hunting, instant flashes, and low-brightness dark-mode OLED refresh-rate flicker** on the **OnePlus Ace 6T (`PLR110`, `macanc`)** running **AxionOS (`macan`)**.
 
-> **Note:** Both the **OnePlus Ace 6T (`PLR110`)** and the global **OnePlus 15R (`CPH2767`)** share the exact same panel (`AA607_P_7_A0020`) and identical under-display ALS / `fusionlight_Main_2_3.json` calibration — verified against stock **`PLR110_16.0.10.500 (CN01)`** `odm.img` and `my_product.img`. This module therefore works identically on **both** devices running AxionOS (`macan`).
+**Tested on:** AxionOS 2.9 (Android 16) · OnePlus Ace 6T (`PLR110`) · ReSukiSU `v4.2.0-rc3`
 
----
-
-## Symptoms on Stock AxionOS
-
-On an unpatched device running AxionOS (`macan`), auto-brightness is unusable in low light:
-
-1. **Sudden eye-hurting brightness jumps:** Brightness slams between values like **14% → 45% → 25% → 57%** while ambient light sits between **0.0 and 1.8 lux** — a completely normal dark room.
-2. **Effectively zero buffer:** Every change lands in roughly **~95 ms**. There is no easing, no debounce, and no hysteresis, so the panel behaves like a strobe whenever a hand, pillow, or lamp flickers past the sensor.
-3. **Night-time ping-pong:** Brightness oscillates continuously as the sensor's own light pollution (the panel lighting up the room) feeds back into the next reading.
-4. **Low-brightness dark-mode OLED refresh-rate flashes:** In dim lighting (<= ~22 lux / <= 55 nits) the panel freely steps between **60 / 90 / 120 / 144 / 165 Hz**; each LTPS refresh-rate change causes a visible **gamma-shift flash** on dark-mode OLED content, so the screen blinks whenever brightness wobbles across a refresh-rate boundary.
+> **OnePlus 15R (`CPH2767`):** *Untested, same panel ID (`AA607_P_7_A0020` / `display_id_4630946700822127507`)* and identical ALS calibration (`fusionlight_Main_2_3.json`). Should work identically on AxionOS (`macan`).
 
 ---
 
-## Root Cause
+## Why This Happens
 
-AxionOS ships an AOSP-default `DisplayDeviceConfig` for this panel:
+AxionOS ships an AOSP-default `DisplayDeviceConfig` for this panel without ColorOS's proprietary `OplusAutomaticBrightnessController` smoothing:
 
-* `mMinBrightening` / `mMinDarkening` change thresholds are **0.0 lux** — even a 0.01 lux wobble counts as a real ambient change.
-* Light debounce is only **1000 ms (brightening) / 750 ms (darkening)**.
-* Brightness ramp is **1.0/s** with a **250 ms** maximum duration — mathematically incapable of easing a visible jump.
-* There is **no `<lowerBlockingZoneConfigs>`** in the `<refreshRate>` block, so nothing pins the panel to a stable refresh rate at low brightness — the display keeps stepping between **60 / 90 / 120 / 144 / 165 Hz**, and each step produces a gamma-shift flash on dark-mode OLED content.
-* ColorOS's proprietary **`OplusAutomaticBrightnessController`** smoothing (applied on top of the XML in stock ColorOS) is **absent** from AxionOS, so nothing compensates for the tight AOSP defaults.
+* **Zero hysteresis & tiny debounce:** `0.0 lux` change floors and `1000 ms / 750 ms` debounce cause constant ping-ponging in dim rooms (`0–2 lux`).
+* **Instant brightness snaps:** `1.0/s` ramp with a `250 ms` cap makes brightness jump abruptly (`14% → 45% → 25% → 57%`) in ~95 ms.
+* **No low-brightness refresh-rate lock:** Below ~55 nits, the LTPS panel freely steps across `60 / 90 / 120 / 144 / 165 Hz`; each step causes a visible gamma-shift flash on dark-mode OLED backgrounds.
 
 ---
 
-## What Our Module Changes
+## What It Fixes
 
-This module supplies a patched `DisplayDeviceConfig` XML for panel `display_id_4630946700822127507` (systemless bind-mount, see below) with a smooth, ColorOS-derived auto-brightness behaviour.
+This module mounts a patched `DisplayDeviceConfig` XML for panel `display_id_4630946700822127507` at early boot:
 
-### Before vs. After
+| Setting | Stock AxionOS (`macan`) | With This Module (`v1.3.0`) |
+| :--- | :--- | :--- |
+| **Auto-brightness curve** | AOSP generic curve | **Official ColorOS `PLR110` `expressiveness` curve** (26 breakpoints across `0–4,000 lux` + smooth `7,000–40,000 lux` SDR/HBM hand-off) |
+| **Ramp speed (auto / idle)** | `1.0/s` (`250 ms` max) | `0.05/s` up · `0.04/s` down (`4000 ms` / `5000 ms` max) |
+| **Manual slider ramp** | `1.0/s` | `0.35/s` (responsive without harsh snaps) |
+| **Light debounce & horizon** | `1000 ms / 750 ms` · `2000 ms` short | `2500 ms / 5000 ms` · `3000 ms` short / `10000 ms` long |
+| **Lux hysteresis floor** | `0.0 lux` | `+6 lux` brightening · `-2 lux` darkening |
+| **Low-brightness refresh rate** | Free `60–165 Hz` switching (dark-mode flashes) | **`<= 55.0 nits` (`lux = -1`) locked to `120 Hz`**; unrestricted up to your configured max refresh rate above 55 nits |
 
-| Setting | Stock AxionOS | This module (v1.2.0) |
-| --- | --- | --- |
-| Ramp speed (increase / decrease) | `1.0/s` (AOSP default) | `0.05/s` up · `0.04/s` down (slow + idle ramps) |
-| Max ramp duration (increase / decrease) | `250 ms` cap | `4000 ms` up · `5000 ms` down |
-| Manual slider ramp (`FastIncrease` / `FastDecrease`) | `1.0/s` | `0.35/s` (still snappy, no snap) |
-| Light debounce up / down (and idle) | `1000 ms / 750 ms` | `2500 ms / 5000 ms` |
-| Short lux horizon | AOSP default (`2000 ms`) | `3000 ms` (`ambientLightHorizonLong` = `10000 ms`) |
-| Min lux hysteresis floor (brighten / darken) | `0.0 lux` (no floor) | `+6 lux` / `-2 lux` (`minimum` thresholds) |
-| Lux-to-brightness curve | AOSP generic curve | **Official ColorOS `PLR110` `expressiveness` curve** — 26 breakpoints, `0–4,000 lux` (`2.5` → `440 nits`), smooth SDR/HBM hand-off across `7,000–40,000 lux` |
-| Low-brightness refresh rate | Free 60 / 90 / 120 / 144 / 165 Hz switching (dark-mode gamma-shift flashes) | **`lowerBlockingZoneConfigs`: <= 55.0 nits (`lux = -1`) locked to 120 Hz**; unrestricted 60 / 90 / 120 / 144 / 165 Hz above 55 nits |
+### Refresh-Rate & Scope Notes
+* **Follows Settings max refresh rate:** Even with this module installed, Android's user setting (**Settings → Display → Max / Peak refresh rate**) always takes higher priority (`PRIORITY_USER_SETTING_PEAK_REFRESH_RATE`) than the low-zone vote — so if you cap the phone at 60 Hz or 90 Hz in Settings, it stays capped there, and above 55 nits it scales up to whatever max refresh rate you configured.
+* **144 / 165 Hz games below 55 nits:** Games that explicitly request a display mode (`preferredDisplayModeId`) or `preferredMinRefreshRate > 120` override the low-zone vote and run at 144 / 165 Hz (within your Settings max refresh rate). Games that only pass a soft frame-rate hint (`Surface.setFrameRate` / `preferredRefreshRate`) stay locked at `120 Hz` until brightness is raised above ~55 nits (~30% slider).
+* **Battery trade-off:** Holding `120 Hz` below 55 nits eliminates dark-mode gamma flashes at a small night-time power cost compared to idling at `60 Hz` on static screens.
+* **ColorOS parity note:** Stock ColorOS relies on additional proprietary display XMLs and `OplusAutomaticBrightnessController` runtime logic (per-scenario curves, adaptive smoothing, OEM-only tables) that AOSP's `DisplayDeviceConfig` does not parse. This module does not replicate every ColorOS XML, but it is our best systemless AOSP approximation using the stock `PLR110` curve and tuning.
 
 ---
 
 ## How It Works
 
-* `post-fs-data.sh` runs early at boot, **before** `SurfaceFlinger` / the display HAL reads the display config.
-* The patched `display_id_4630946700822127507.xml` is copied to **tmpfs** (`/dev/`) so the mount is decoupled from `/data/adb/modules` and cannot be unmounted by module updates.
-* The temp copy is given the exact SELinux context of the original (`u:object_r:vendor_configs_file:s0`) and mounted **read-only** (`mount -o bind,ro`) over `/vendor/etc/displayconfig/display_id_4630946700822127507.xml`.
-* No file in `/vendor` is ever modified, so the fix **survives AxionOS OTA updates**, needs **no metamodule**, and is cleanly reverted by disabling the module.
+* `post-fs-data.sh` runs early at boot, **before** `DisplayManagerService` (`system_server`) loads `DisplayDeviceConfig`.
+* Copies the patched XML into `/dev/` `tmpfs` (decoupled from `/data/adb/modules` so root-manager updates or `try_umount` cannot break it), matches the original SELinux label (`vendor_configs_file`), and bind-mounts it read-only over `/vendor/etc/displayconfig/display_id_4630946700822127507.xml`.
+* Checks the underlying stock XML's SHA-256 at boot and logs an OTA drift warning if a future ROM update changes the stock display config.
+* Never modifies `/vendor`, survives AxionOS OTAs, requires no metamodule, and supports in-app updates via `updateJson`.
 
 ---
 
 ## Installation
 
-1. Download the release zip from **[Releases](https://github.com/intertiexd/ace6t-axionos-brightness-fix/releases)** *(do not download GitHub's "Source code" zip)*.
-2. Flash it in **ReSukiSU / KernelSU / Magisk / APatch**.
-3. Reboot — auto-brightness is now smooth. Future updates can be picked up natively in-app via `updateJson`.
+1. Download **`Ace6T-Brightness-Fix-v1.x.zip`** from **[Releases](https://github.com/intertiexd/ace6t-axionos-brightness-fix/releases)** *(do not use GitHub's "Source code" zip)*.
+2. Flash in **ReSukiSU / KernelSU / Magisk / APatch** and reboot.
+3. To revert, disable or uninstall the module in your root manager and reboot.
 
-**Uninstall:** Disable or remove the module in your root manager and reboot. `/vendor` was never touched, so removal is immediate and complete.
+### Troubleshooting
 
-> **Companion module:** Using an Ace 6T (`PLR110`) on AxionOS? Pair this with the **[Ace 6T Camera Fix](https://github.com/intertiexd/ace6t-axionos-camera-fix)** to fix all rear and front camera issues on `PLR110` hardware.
+Check the boot log (including stock-XML OTA drift status):
+```sh
+adb shell su -c 'cat /dev/.ace6t_brightness_fix.log'
+```
+
+---
+
+## Companion Modules
+
+* **[Ace 6T Full Camera Fix](https://github.com/intertiexd/ace6t-axionos-camera-fix)** — Fixes 0.6x, 1x, 2x, and 16MP front camera on OnePlus Ace 6T (`PLR110`) running AxionOS (`macan`).
+* **[AxionOS Bubble IME Fix](https://github.com/intertiexd/axionos-bubble-ime-fix)** — Vector/LSPosed hook fixing Gboard/IME spawning behind Android Chat Bubbles.
 
 ---
 
 ## Credits
 
-* Diagnosed, engineered, and built with **Antigravity (Gemini)**.
+* **intertiexd** — module author, device testing, and release engineering.
+* **Antigravity (Gemini)** — ALS/ColorOS curve extraction, `DisplayDeviceConfig` tuning, and module engineering.
+* **Claude (Opus)** — code & architecture review that drove the `v1.3.0` XML hygiene, panel guard, and OTA drift checks.
+
+---
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

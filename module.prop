@@ -1,7 +1,7 @@
 id=ace6t_brightness_fix
 name=OnePlus Ace 6T / 15R Auto-Brightness Fix for AxionOS
-version=v1.2.0
-versionCode=120
+version=v1.3.0
+versionCode=130
 author=intertiexd & Antigravity (Gemini)
-description=Fixes AxionOS auto-brightness hunting, instant flashes, and low-brightness dark-mode OLED refresh-rate flicker on OnePlus Ace 6T (PLR110) and OnePlus 15R (CPH2767) with ColorOS PLR110 expressiveness curve, smooth ramp easing, low-lux hysteresis, and a <=55 nit 120 Hz blocking zone.
+description=Fixes auto-brightness hunting & low-brightness OLED flicker on OnePlus Ace 6T (PLR110) / 15R (CPH2767) running AxionOS.
 updateJson=https://raw.githubusercontent.com/intertiexd/ace6t-axionos-brightness-fix/main/update.json
