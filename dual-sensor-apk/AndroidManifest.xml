@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.intertiexd.ace6tdualsensorals"
+    android:versionCode="200"
+    android:versionName="2.0.0">
+
+    <uses-sdk
+        android:minSdkVersion="34"
+        android:targetSdkVersion="35" />
+
+    <application
+        android:label="Ace 6T Dual-Sensor ALS"
+        android:hasCode="true">
+
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="Fuses rear ambient light sensor (stk37600) with front ALS on OnePlus Ace 6T / 15R running AxionOS." />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="93" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+
+    </application>
+
+</manifest>

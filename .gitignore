@@ -2,3 +2,12 @@
 .DS_Store
 *.zip
 *.img
+*.idsig
+
+# Companion APK build artifacts
+dual-sensor-apk/build/
+dual-sensor-apk/dist/
+dual-sensor-apk/keystore.jks
+
+# Bundled companion APK (produced by dual-sensor-apk/build.sh + package.sh)
+apk/
