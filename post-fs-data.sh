@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ace6t_brightness_fix v2.0.0 -- post-fs-data stage
+# ace6t_brightness_fix v2.1.0 -- post-fs-data stage
 # Runs before system_server starts: bind-mounts the patched XML payloads
 # from the module directory over their /vendor counterparts (read-only).
 
@@ -8,80 +8,78 @@ LOG="/dev/.ace6t_brightness_fix.log"
 
 log() { printf '%s\n' "$*" >> "$LOG"; }
 
-: > "$LOG"; log "=== ace6t_brightness_fix v2.0.0 post-fs-data ==="
+: > "$LOG"; log "=== ace6t_brightness_fix v2.1.0 post-fs-data ==="
 
-# bind_mount_xml SRC DST TMP BASE_SHA NAME
-# Copies SRC -> TMP (with stock selinux context) and bind-mounts it read-only onto DST.
+READY=ace6t.brightness_fix.ready
+LEGACY=ace6t.brightness_fix.active
+clear_flags() {
+    failed=0
+    for key in "$READY" "$LEGACY"; do
+        if [ -n "$(getprop "$key")" ]; then
+            resetprop --delete "$key" || failed=1
+            [ -z "$(getprop "$key")" ] || failed=1
+        fi
+    done
+    [ "$failed" = 0 ]
+}
+publish() {
+    resetprop -n "$1" "$2" && [ "$(getprop "$1")" = "$2" ]
+}
+clear_flags || { log "ERROR: cannot clear previous readiness"; exit 1; }
+
+# Reject ambiguous stacks. A previous bind must match both the recorded mount
+# ID and the staging inode before this invocation may remove it.
+mount_id() {
+    awk -v p="$DST" '$5==p {id=$1; n++} END {if(n>1) exit 1; print id}' /proc/self/mountinfo
+}
+remove_own() {
+    current=$(mount_id) && [ -n "$current" ] && [ "$current" = "$1" ] &&
+        [ "$TMP" -ef "$DST" ] && umount "$DST" &&
+        current=$(mount_id) && [ -z "$current" ]
+}
 bind_mount_xml() {
-    SRC="$1"; DST="$2"; TMP="$3"; BASE_SHA="$4"; NAME="$5"
-
-    if [ ! -f "$SRC" ]; then
-        log "ERROR: [$NAME] missing payload $SRC"
-        return 1
+    SRC=$1 DST=$2 TMP=$3 NAME=$4
+    previous=$(mount_id) || return 1
+    if [ -n "$previous" ]; then
+        [ -s "$TMP.id" ] && remove_own "$(cat "$TMP.id")" || {
+            log "ERROR: [$NAME] leaving unknown mount untouched"
+            return 1
+        }
     fi
-
-    # Drop any previous bind-mount so we always inspect the real stock file.
-    umount "$DST" 2>/dev/null
-
-    if [ ! -f "$DST" ]; then
-        log "SKIP: [$NAME] $DST not present on this build"
+    [ -f "$SRC" ] && [ -f "$DST" ] && [ ! -L "$DST" ] || return 1
+    CTX=$(ls -Zd "$DST") || return 1
+    CTX=${CTX%% *}
+    case "$CTX" in u:object_r:*:s0) ;; *) return 1;; esac
+    cp -f "$SRC" "$TMP" && chmod 0644 "$TMP" && chown 0:0 "$TMP" &&
+        chcon "$CTX" "$TMP" && mount -o bind "$TMP" "$DST" || return 1
+    id=$(mount_id) && [ -n "$id" ] || { log "ERROR: unresolved mount $DST"; return 1; }
+    if mount -o remount,bind,ro "$DST" &&
+        awk -v id="$id" '$1==id && $6 ~ /^ro(,|$)/ {ok=1} END {exit !ok}' /proc/self/mountinfo &&
+        [ "$TMP" -ef "$DST" ] && actual=$(ls -Zd "$DST") &&
+        [ "${actual%% *}" = "$CTX" ] && echo "$id" > "$TMP.id"; then
+        log "OK: [$NAME] verified read-only $DST"
         return 0
     fi
-
-    LIVE_SHA=$(sha256sum "$DST" 2>/dev/null | awk '{print $1}')
-    if [ -n "$LIVE_SHA" ]; then
-        if [ "$LIVE_SHA" = "$BASE_SHA" ]; then
-            log "OK: [$NAME] stock $DST matches expected base sha256"
-        else
-            log "WARN: [$NAME] stock $DST sha256=$LIVE_SHA differs from expected base $BASE_SHA"
-        fi
-    else
-        log "INFO: [$NAME] sha256sum unavailable, skipping stock integrity check"
-    fi
-
-    if ! cp -f "$SRC" "$TMP"; then
-        log "ERROR: cp $SRC -> $TMP failed"
-        return 1
-    fi
-
-    chmod 0644 "$TMP"
-    chown 0:0 "$TMP"
-
-    CTX=$(ls -Z "$DST" 2>/dev/null | awk '{print $1}')
-    if [ -z "$CTX" ] || [ "$CTX" = "?" ]; then
-        CTX="u:object_r:vendor_configs_file:s0"
-    fi
-    chcon "$CTX" "$TMP" 2>/dev/null
-
-    if mount -o bind,ro "$TMP" "$DST"; then
-        # toybox ignores the ro flag on the initial bind; remount to enforce it.
-        mount -o remount,bind,ro "$DST" 2>/dev/null || true
-        log "OK: [$NAME] Mounted $TMP -> $DST (ctx=$CTX)"
-    else
-        log "ERROR: [$NAME] mount -o bind,ro failed for $DST"
-        return 1
-    fi
-    return 0
+    remove_own "$id" || log "CRITICAL: incomplete rollback $DST"
+    return 1
 }
 
 bind_mount_xml \
     "$MODDIR/vendor/etc/displayconfig/display_id_4630946700822127507.xml" \
     "/vendor/etc/displayconfig/display_id_4630946700822127507.xml" \
     "/dev/.ace6t_display_id_4630946700822127507.xml" \
-    "bead69c263a6ee888e69d2590178de3d498fbe705a08b5932b4b53bf859e3187" \
-    "display_config"
+    "display_config" || { log "ERROR: display not ready"; exit 1; }
 
 bind_mount_xml \
     "$MODDIR/vendor/etc/ltm_config_AA607_P_7_A0020_dsc_cmd_mode_panel.xml" \
     "/vendor/etc/ltm_config_AA607_P_7_A0020_dsc_cmd_mode_panel.xml" \
     "/dev/.ace6t_ltm_config_AA607_P_7_A0020_dsc_cmd_mode_panel.xml" \
-    "53f6d2319b802304e2fcd6482a575200c9350d3d28b2b2b34d4ad75abffa9a2f" \
-    "ltm_config"
+    "ltm_config" || log "DEGRADED: LTM unavailable"
 
-# Handshake flag: read by the Xposed hook so disabling the module also disables it.
-if command -v resetprop >/dev/null 2>&1; then
-    resetprop -n ace6t.brightness_fix.active 200
-    log "OK: setprop ace6t.brightness_fix.active=200"
+# Keep the old flag only for compatible v2 APKs. New hooks require verified readiness.
+if ! publish "$READY" 1 || ! publish "$LEGACY" 200; then
+    clear_flags || log "CRITICAL: readiness cleanup failed"
+    log "ERROR: property publication failed"
+    exit 1
 fi
-
-log "=== ace6t_brightness_fix v2.0.0 post-fs-data done ==="
+log "Display ready"

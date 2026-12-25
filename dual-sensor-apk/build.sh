@@ -39,12 +39,12 @@ if [ -z "$VERSION" ]; then
   exit 1
 fi
 
-# Signing password must be supplied by the caller; there is no hardcoded default.
-if [ -z "${KS_PASS:-}" ]; then
-  echo "ERROR: KS_PASS environment variable is required" >&2
-  exit 1
+if [[ "${1:-}" != --unsigned ]]; then
+  [[ -s keystore.jks ]] || { echo "Missing release keystore" >&2; exit 1; }
+  : "${KS_PASS:?Set KS_PASS for signing}"
+  export KS_PASS KEY_PASS="${KEY_PASS:-$KS_PASS}"
 fi
-KEY_PASS="${KEY_PASS:-$KS_PASS}"
+
 
 # ---------------------------------------------------------------------------
 # JDK 17 auto-detection (only when JAVA_HOME is unset)
@@ -185,37 +185,17 @@ echo "==> [6/7] zipalign"
 # ---------------------------------------------------------------------------
 # Step 7: sign + verify
 # ---------------------------------------------------------------------------
-echo "==> [7/7] sign + verify"
-if [ ! -f keystore.jks ]; then
-  echo "    generating keystore.jks"
-  "$JAVA_HOME/bin/keytool" -genkeypair -v \
-    -keystore keystore.jks \
-    -alias "$KS_ALIAS" \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -storepass "$KS_PASS" -keypass "$KEY_PASS" \
-    -dname "CN=intertiexd, OU=AxionOS, O=intertiexd, C=US" >/dev/null
+if [[ "${1:-}" == --unsigned ]]; then
+  echo "Unsigned build only: build/aligned.apk"
+  exit 0
 fi
-
 OUT="dist/${PROJECT_NAME}-v${VERSION}.apk"
-"$APKSIGNER" sign \
-  --ks keystore.jks \
-  --ks-key-alias "$KS_ALIAS" \
-  --ks-pass "pass:$KS_PASS" \
-  --key-pass "pass:$KEY_PASS" \
-  --min-sdk-version 34 \
-  --v4-signing-enabled false \
-  --out "$OUT" \
-  build/aligned.apk
-
-# v4 signing (.apk.idsig) is disabled above; make sure no stale sidecar is left behind.
-rm -f "${OUT}.idsig"
-
-"$APKSIGNER" verify --verbose "$OUT"
-
-# Publish a stable-named copy next to the flashable module zip folder.
-mkdir -p ../apk && cp -f "$OUT" "../apk/${PROJECT_NAME}.apk"
-
-echo ""
-echo "==> BUILD OK: $OUT"
-echo "==> COPIED  : ../apk/${PROJECT_NAME}.apk"
-"$BUILD_TOOLS/aapt2" dump badging "$OUT" | head -n 3 || true
+[[ ! -e "$OUT" ]] || { echo "Refusing to overwrite $OUT" >&2; exit 1; }
+candidate=$(mktemp dist/.candidate.XXXXXX)
+trap 'rm -f "$candidate"' EXIT
+"$APKSIGNER" sign --ks keystore.jks --ks-key-alias "$KS_ALIAS" \
+  --ks-pass env:KS_PASS --key-pass env:KEY_PASS --min-sdk-version 34 \
+  --v4-signing-enabled false --out "$candidate" build/aligned.apk
+bash verify-apk.sh "$candidate" "$BUILD_TOOLS"
+mv "$candidate" "$OUT"
+echo "Verified $OUT"

@@ -23,7 +23,7 @@ AxionOS ships an AOSP-default `DisplayDeviceConfig` for this panel without Color
 
 This module combines **Part 1 (systemless XMLs — works standalone without Xposed)** and **Part 2 (optional bundled Xposed companion module for rear-sensor fusion)**:
 
-| Setting | Stock AxionOS (`macan`) | With This Module (`v2.0.0`) |
+| Setting | Stock AxionOS (`macan`) | With This Module (`v2.1.0`) |
 | :--- | :--- | :--- |
 | **Panel nit calibration (`<screenBrightnessMap>`)** | `2.06 → 783.5 nits` (mis-mapped) | **True 66-point ColorOS Apollo HW DBV table (`2.0 → 783.965 → 1,772.0 nits`)** |
 | **Auto-brightness curve** | AOSP generic curve | **Exact ColorOS `PLR110` `expressiveness` true nits (`0–10,000 lux`)** + smooth outdoor HBM climb (`11,667 → 55,000 lux` / `1,772 nits`) |
@@ -47,12 +47,12 @@ This module combines **Part 1 (systemless XMLs — works standalone without Xpos
 
 ### Part 1 — Systemless XML Mounts (Works Without Xposed)
 * `post-fs-data.sh` runs before `DisplayManagerService` and `composer-service` start, copies both patched XMLs into `/dev/` `tmpfs` (decoupled from `/data/adb/modules`), preserves their original `vendor_configs_file` SELinux labels, and enforces read-only bind-mounts (`mount -o remount,bind,ro`).
-* Verifies each underlying stock XML's SHA-256 at boot and logs an OTA drift warning if a ROM update changes it.
-* Sets `ace6t.brightness_fix.active=200` via `resetprop` so disabling the module in your root manager also disables the Xposed hook cleanly.
+* Verifies mount IDs, staging inodes, SELinux labels, and read-only status before publishing `ace6t.brightness_fix.ready=1` (plus legacy `ace6t.brightness_fix.active=200` for `v2.0.0` APK compatibility). Foreign mounts are left untouched; a failed display mount blocks readiness, while missing LTM logs degraded mode without blocking the main display curve.
 
 ### Part 2 — Bundled Xposed Companion Module (`Ace 6T Dual-Sensor ALS`)
 * **Requirements:** LSPosed or equivalent installed (if no Xposed framework is detected, the installer skips the APK and Part 1 runs standalone).
-* Auto-installed once per `versionCode` during flash via stdin-streamed `pm install -r -S` (with a `service.sh` boot fallback). To opt out permanently, create `/data/adb/modules/ace6t_brightness_fix/no_companion_apk`.
+* Unified installer/service policy (`companion.sh`) with persistent preferences and ownership tracking under `/data/adb/ace6t_brightness_fix/` (existing module-local `no_companion_apk` flags migrate automatically; remove both flags to re-enable auto-install). Disabling an already-installed hook is controlled separately in your Xposed manager.
+* Requires `ace6t.brightness_fix.ready=1`, gates both hooks behind all-or-nothing registration with rollback cleanup, requires two distinct timely rear samples before fusion, bounds forward timestamp skew (`±1 s`) with strictly non-decreasing controller timestamps, expires stale front/rear samples after a provisional `10 s` on the next sensor event, and requires fresh front input after dual silence.
 * Non-invasively hooks `AutomaticBrightnessController` (`setLightSensorEnabled` + `handleLightSensorEvent`) in `android` (`system_server`) with strict pre-hook reflection signature checks. Subscribes to rear `stk37600` (`type=33171055`, `250 ms`) on the controller's own `mHandler` thread only while auto-brightness is active, ignores rear light below `50 lux` front (dark-room guard), filters single-frame glitches with a median-of-3 window, and blends rear lux linearly across `1,500–5,000 lux`.
 * **APK signing certificate SHA-256:** `03:C2:0A:B2:34:92:5F:17:72:AE:06:7A:75:0A:02:E6:94:3F:97:54:EB:EB:37:63:B5:F7:13:23:81:E9:52:EF`
 
@@ -60,14 +60,14 @@ This module combines **Part 1 (systemless XMLs — works standalone without Xpos
 
 ## Installation
 
-1. Download **`Ace6T-Brightness-Fix-v2.0.0.zip`** from **[Releases](https://github.com/intertiexd/ace6t-axionos-brightness-fix/releases)** *(do not use GitHub's "Source code" zip)*.
+1. Download **`Ace6T-Brightness-Fix-v2.1.0.zip`** from **[Releases](https://github.com/intertiexd/ace6t-axionos-brightness-fix/releases)** *(do not use GitHub's "Source code" zip)*.
 2. Flash in **ReSukiSU / KernelSU / Magisk / APatch**.
 3. *(Optional, for Part 2 rear-sensor fusion)* Open your Xposed manager (**LSPosed or equivalent**), enable **Ace 6T Dual-Sensor ALS** for **System Framework (`android`)**, and reboot.
-4. **Uninstall / Downgrade:** Removing the module in your root manager automatically uninstalls the companion APK after the next boot. If you downgrade directly to `v1.3.0` without uninstalling first, remove `Ace 6T Dual-Sensor ALS` manually.
+4. **Uninstall or downgrade:** Companion cleanup is best-effort and only removes an APK whose recorded install snapshot matches module ownership (preserving independently installed or newer copies). Remove a leftover companion manually if desired.
 
 ### Troubleshooting
 
-Check boot mount / OTA drift logs and companion-APK service logs:
+Check the boot mount and companion installation logs.
 ```sh
 adb shell su -c 'cat /dev/.ace6t_brightness_fix.log; echo ---; cat /dev/.ace6t_brightness_fix_service.log'
 ```
@@ -86,11 +86,15 @@ Check Xposed logs for `[Ace6TDualSensorALS]` (run `adb shell su -c 'setprop debu
 ## Credits
 
 * **intertiexd** — module author, device testing, and release engineering.
-* **Antigravity (Gemini)** — module engineering.
-* **Claude (Opus)** — code & architecture reviews across versions since `v1.3.0`.
+* **Gemini Neon** — firmware/HAL reverse engineering, module engineering, and live device verification.
+* **Claude Opus and ChatGPT Astra** — code & architecture reviews across versions since `v1.3.0`, mount-readiness / companion-ownership / sensor-freshness hardening, and release verification checks.
 
 ---
 
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+## Building from Source
+
+For offline inspection, run `./build.sh --unsigned` inside `dual-sensor-apk/`. For signed release packaging, place the release `keystore.jks` in `dual-sensor-apk/`, export `KS_PASS` (and optionally `KEY_PASS`), and run `./package.sh` from the repo root — the packager verifies the pinned signing certificate, manifest metadata, DEX stub exclusion, and the nested APK inside the final ZIP.

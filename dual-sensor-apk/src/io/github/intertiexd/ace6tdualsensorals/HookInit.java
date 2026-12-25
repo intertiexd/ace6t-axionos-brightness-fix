@@ -5,6 +5,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Handler;
+import android.os.SystemClock;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -66,7 +67,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public final class HookInit implements IXposedHookLoadPackage {
 
     private static final String TAG = "[Ace6TDualSensorALS]";
-    private static final String VERSION = "2.0.0";
+    private static final String VERSION = "2.1.0";
 
     /** {@code qti.sensor.light_rear} - the stk37600 rear ambient light sensor type. */
     private static final int REAR_LIGHT_SENSOR_TYPE = 33171055;
@@ -107,6 +108,9 @@ public final class HookInit implements IXposedHookLoadPackage {
     /** Guards against a double hook if handleLoadPackage runs more than once. */
     private static final AtomicBoolean HOOK_INSTALLED = new AtomicBoolean(false);
 
+    private static volatile boolean ready;
+    private static final long STALE_MS = 10_000L;
+    private static final long MAX_FORWARD_SKEW_MS = 1_000L;
     /** All access to {@link #STATES} must hold this monitor. */
     private static final Object STATE_LOCK = new Object();
 
@@ -129,6 +133,18 @@ public final class HookInit implements IXposedHookLoadPackage {
     // Per-controller bookkeeping
     // ------------------------------------------------------------------
     private static final class ControllerState {
+        boolean active;
+        long frontMs = -1;
+        long rearNs = -1;
+
+        void expire(long now) {
+            if (frontMs >= 0 && now - frontMs >= STALE_MS) hasFront = false;
+            if (rearNs >= 0 && now - TimeUnit.NANOSECONDS.toMillis(rearNs) >= STALE_MS) {
+                rearWindowCount = rearWindowIdx = 0;
+                hasRear = false;
+            }
+        }
+
         boolean rearRegistered;
         Sensor rearSensor;
         SensorEventListener rearListener;
@@ -148,6 +164,7 @@ public final class HookInit implements IXposedHookLoadPackage {
         int rearWindowIdx;
 
         void resetSamples() {
+            frontMs = rearNs = -1;
             hasFront = false;
             hasRear = false;
             lastFrontLux = 0f;
@@ -169,14 +186,13 @@ public final class HookInit implements IXposedHookLoadPackage {
             return;
         }
 
-        // Module-active handshake: the Magisk module writes ace6t.brightness_fix.active, so
-        // disabling (or removing) the module also disables this Xposed hook cleanly.
-        String active = getSystemProperty("ace6t.brightness_fix.active", "");
-        if (active == null || active.isEmpty()) {
-            log("module disabled (ace6t.brightness_fix.active unset); skipping hooks");
+        // Require the verified display signal. Older modules only publish the legacy flag.
+        if (!"1".equals(getSystemProperty("ace6t.brightness_fix.ready", ""))) {
+            log("display configuration not ready, skipping hooks");
             return;
         }
 
+        XC_MethodHook.Unhook first = null;
         try {
             Class<?> abcClass = Class.forName(
                     "com.android.server.display.AutomaticBrightnessController",
@@ -193,30 +209,36 @@ public final class HookInit implements IXposedHookLoadPackage {
                 return;
             }
 
-            XposedBridge.hookMethod(setLightSensorEnabled, new XC_MethodHook() {
+            first = XposedBridge.hookMethod(setLightSensorEnabled, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                     try {
-                        onSetLightSensorEnabled(param.thisObject);
+                        if (ready) onSetLightSensorEnabled(param.thisObject);
                     } catch (Throwable t) {
                         logError("setLightSensorEnabled.after", t);
                     }
                 }
             });
 
-            XposedBridge.hookMethod(handleLightSensorEvent, new XC_MethodHook() {
+            if (first == null) throw new IllegalStateException("missing enable hook");
+            XC_MethodHook.Unhook second = XposedBridge.hookMethod(handleLightSensorEvent, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
                     try {
-                        onHandleLightSensorEvent(param);
+                        if (ready) onHandleLightSensorEvent(param);
                     } catch (Throwable t) {
                         logError("handleLightSensorEvent.before", t);
                     }
                 }
             });
 
+            if (second == null) throw new IllegalStateException("missing event hook");
+            ready = true;
             log("v" + VERSION + " hooked AutomaticBrightnessController");
         } catch (Throwable t) {
+            if (!ready && first != null) {
+                try { first.unhook(); } catch (Throwable cleanup) { logError("unhook", cleanup); }
+            }
             logError("handleLoadPackage", t);
         }
     }
@@ -356,17 +378,14 @@ public final class HookInit implements IXposedHookLoadPackage {
             }
         }
 
-        if (state.rearSensor == null || state.rearRegistered) {
-            return;
+        if (state.rearSensor == null || state.active) return;
+        if (state.rearRegistered) {
+            disableRear(abc, state);
+            if (state.rearRegistered) return;
         }
-
-        // Fresh session: drop every sample carried over from a previous enabled period.
         state.resetSamples();
-
-        if (state.rearListener == null) {
-            // Weak reference so the listener can never leak the controller instance.
-            state.rearListener = new RearAlsListener(new WeakReference<>(abc), state);
-        }
+        // One listener per session so queued callbacks cannot enter a later session.
+        state.rearListener = new RearAlsListener(new WeakReference<>(abc), state, sm);
 
         Handler handler = handlerOf(abc);
         if (handler == null) {
@@ -377,27 +396,23 @@ public final class HookInit implements IXposedHookLoadPackage {
 
         boolean registered = sm.registerListener(
                 state.rearListener, state.rearSensor, REAR_SAMPLING_PERIOD_US, handler);
-        state.rearRegistered = registered;
+        state.active = state.rearRegistered = registered;
         if (!registered) {
             log("WARN registerListener(rear ALS) returned false");
         }
     }
 
     private static void disableRear(Object abc, ControllerState state) {
-        if (!state.rearRegistered) {
-            return;
-        }
-        SensorManager sm = sensorManagerOf(abc);
-        if (sm != null && state.rearListener != null) {
-            sm.unregisterListener(state.rearListener);
-        }
-        state.rearRegistered = false;
+        state.active = false;
         state.resetSamples();
+        if (!state.rearRegistered) return;
+        SensorManager sm = sensorManagerOf(abc);
+        if (sm == null) return;
+        // Keep the handle for retry if unregister throws.
+        sm.unregisterListener(state.rearListener);
+        state.rearRegistered = false;
+        state.rearListener = null;
     }
-
-    // ------------------------------------------------------------------
-    // Hook 2: handleLightSensorEvent(long, float) -> fuse the front value
-    // ------------------------------------------------------------------
 
     private static void onHandleLightSensorEvent(XC_MethodHook.MethodHookParam param) {
         Object abc = param.thisObject;
@@ -405,7 +420,7 @@ public final class HookInit implements IXposedHookLoadPackage {
             return;
         }
         ControllerState state = getState(abc);
-        if (state == null || state.rearSensor == null) {
+        if (state == null || !state.active) {
             return;
         }
         if (state.inRearInjection) {
@@ -427,23 +442,30 @@ public final class HookInit implements IXposedHookLoadPackage {
             return;
         }
 
-        state.lastFrontLux = frontLux;
-        state.hasFront = true;
-
-        // AmbientLightRingBuffer requires strictly monotonic timestamps; never push one
-        // backwards, otherwise samples get dropped or mis-ordered inside the stock pipeline.
+        long now = SystemClock.elapsedRealtime();
+        state.expire(now);
+        // AmbientLightRingBuffer requires non-decreasing timestamps; always clamp and
+        // advance lastPushedTimeMs even if this sample is rejected for fusion so a later
+        // sample can never move backwards behind what already reached the controller.
         long fixedTime = Math.max(timeMs, state.lastPushedTimeMs);
         if (fixedTime != timeMs) {
             args[0] = Long.valueOf(fixedTime);
         }
         state.lastPushedTimeMs = fixedTime;
 
+        if (timeMs < state.frontMs || now - timeMs >= STALE_MS || timeMs > now + MAX_FORWARD_SKEW_MS) {
+            return;
+        }
+        state.frontMs = timeMs;
+        state.lastFrontLux = frontLux;
+        state.hasFront = true;
+
         if (state.hasRear && frontLux >= FRONT_FLOOR_LUX) {
             float fusedLux = computeFusedLux(frontLux, state.lastRearLux);
             boolean drivingNow = fusedLux > frontLux;
             if (drivingNow) {
                 args[1] = Float.valueOf(fusedLux);
-                maybeLogBoost("front-event", frontLux, fusedLux);
+                maybeLogBoost("front-event", frontLux, fusedLux, timeMs);
             }
             state.rearWasDriving = drivingNow;
         } else {
@@ -508,7 +530,10 @@ public final class HookInit implements IXposedHookLoadPackage {
         private final WeakReference<Object> abcRef;
         private final ControllerState state;
 
-        RearAlsListener(WeakReference<Object> abcRef, ControllerState state) {
+        private final SensorManager manager;
+
+        RearAlsListener(WeakReference<Object> abcRef, ControllerState state, SensorManager manager) {
+            this.manager = manager;
             this.abcRef = abcRef;
             this.state = state;
         }
@@ -516,11 +541,14 @@ public final class HookInit implements IXposedHookLoadPackage {
         @Override
         public void onSensorChanged(SensorEvent event) {
             try {
+                if (state.rearListener != this) return;
                 Object abc = abcRef.get();
                 if (abc == null) {
+                    manager.unregisterListener(this);
+                    state.active = state.rearRegistered = false;
                     return;
                 }
-                if (event == null || event.values == null || event.values.length == 0) {
+                if (!state.active || event == null || event.values == null || event.values.length == 0) {
                     return;
                 }
 
@@ -531,19 +559,19 @@ public final class HookInit implements IXposedHookLoadPackage {
                 if (rearLux > MAX_SANE_LUX) {
                     rearLux = MAX_SANE_LUX;
                 }
-                rearLux = filterRearLux(state, rearLux);
-
-                state.lastRearLux = rearLux;
-                state.hasRear = true;
-
                 Field enabledField = sLightSensorEnabledField;
                 Method handleMethod = sHandleLightSensorEventMethod;
-                if (enabledField == null || handleMethod == null) {
-                    return;
-                }
-                if (!enabledField.getBoolean(abc)) {
-                    return;
-                }
+                if (enabledField == null || handleMethod == null || !enabledField.getBoolean(abc)) return;
+
+                long now = SystemClock.elapsedRealtime();
+                state.expire(now);
+                long eventMs = TimeUnit.NANOSECONDS.toMillis(event.timestamp);
+                if (event.timestamp <= state.rearNs || eventMs > now + MAX_FORWARD_SKEW_MS || now - eventMs >= STALE_MS) return;
+                state.rearNs = event.timestamp;
+                rearLux = filterRearLux(state, rearLux);
+                state.lastRearLux = rearLux;
+                state.hasRear = state.rearWindowCount >= 2;
+                if (!state.hasRear) return;
 
                 if (!state.hasFront) {
                     return;
@@ -559,24 +587,22 @@ public final class HookInit implements IXposedHookLoadPackage {
                     return;
                 }
 
-                long eventMs = TimeUnit.NANOSECONDS.toMillis(event.timestamp);
                 if (drivingNow && eventMs - state.lastRearInjectMs < MIN_REAR_INJECT_INTERVAL_MS) {
                     return;
                 }
 
                 long injectTimeMs = Math.max(eventMs, state.lastPushedTimeMs);
-                state.lastPushedTimeMs = injectTimeMs;
-                state.lastRearInjectMs = eventMs;
-
-                state.rearWasDriving = drivingNow;
                 state.inRearInjection = true;
                 try {
                     handleMethod.invoke(abc, injectTimeMs, fusedLux);
+                    state.lastPushedTimeMs = injectTimeMs;
+                    state.lastRearInjectMs = eventMs;
+                    state.rearWasDriving = drivingNow;
                 } finally {
                     state.inRearInjection = false;
                 }
                 if (drivingNow) {
-                    maybeLogBoost("rear-event", frontLux, fusedLux);
+                    maybeLogBoost("rear-event", frontLux, fusedLux, eventMs);
                 }
             } catch (Throwable t) {
                 logError("rearListener.onSensorChanged", t);
@@ -773,12 +799,12 @@ public final class HookInit implements IXposedHookLoadPackage {
      * Logs the first {@link #MAX_BOOST_LOGS} successful fusions, then stays silent unless
      * {@code debug.ace6t.als_log=1} is set, in which case every fusion is logged.
      */
-    private static void maybeLogBoost(String source, float frontLux, float rearLux) {
+    private static void maybeLogBoost(String source, float frontLux, float rearLux, long eventMs) {
         int count = BOOST_LOG_COUNT.incrementAndGet();
         boolean debugLog = "1".equals(getSystemProperty("debug.ace6t.als_log", "0"));
         if (debugLog || count <= MAX_BOOST_LOGS) {
             log("boost #" + count + " [" + source + "] front=" + frontLux
-                    + " lux -> fused=" + rearLux + " lux");
+                    + " lux -> fused=" + rearLux + " lux eventMs=" + eventMs);
         }
     }
 }

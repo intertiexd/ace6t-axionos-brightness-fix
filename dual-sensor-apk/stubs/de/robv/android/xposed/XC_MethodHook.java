@@ -48,6 +48,8 @@ public abstract class XC_MethodHook {
 
     /** Handle returned by hooking calls; needed so callers compile cleanly. */
     public static class Unhook {
+        public void unhook() {}
+
         private Unhook() {
         }
     }

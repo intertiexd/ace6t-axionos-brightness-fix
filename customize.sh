@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# ace6t_brightness_fix v2.0.0 -- Magisk installer customization
+# ace6t_brightness_fix v2.1.0 -- Magisk installer customization
 
 ui_print " "
 ui_print "*********************************************"
 ui_print " OnePlus Ace 6T / 15R Auto-Brightness Fix"
-ui_print " Version v2.0.0 (versionCode 200)"
+ui_print " Version v2.1.0 (versionCode 210)"
 ui_print "*********************************************"
 ui_print " "
 
@@ -30,32 +30,10 @@ set_perm_recursive "$MODPATH" 0 0 0755 0644
 chmod 0755 "$MODPATH/post-fs-data.sh" "$MODPATH/service.sh" "$MODPATH/uninstall.sh"
 ui_print "- Permissions applied."
 
-has_xposed() {
-    [ -d /data/adb/lspd ] || [ -d /data/adb/modules/zygisk_vector ] || [ -d /data/adb/modules/zygisk_lsposed ] || [ -d /data/adb/modules/riru_lsposed ]
-}
-
-TARGET_VC=200
-APK="$MODPATH/apk/Ace6T-Dual-Sensor-ALS.apk"
-if [ -f "$APK" ]; then
-    ui_print "- Bundled companion APK detected."
-    if [ -f "$MODPATH/no_companion_apk" ]; then
-        ui_print "- Opt-out flag present (no_companion_apk); skipping companion APK."
-    elif ! has_xposed; then
-        ui_print "- No LSPosed/Vector detected; skipping companion APK (Part 1 XML/LTM still active)."
-    elif [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ] || ! command -v pm >/dev/null 2>&1; then
-        ui_print "- Companion APK install deferred to next boot (service.sh)."
-    else
-        # Stream the APK through stdin so system_server never needs to read /data/adb.
-        APK_SIZE=$(wc -c < "$APK" | tr -d ' ')
-        if pm install -r -S "$APK_SIZE" < "$APK" >/dev/null 2>&1; then
-            ui_print "- Installed companion APK: Ace 6T Dual-Sensor ALS (v2.0.0)"
-            ui_print "- Enable 'Ace 6T Dual-Sensor ALS' for System Framework (android) in LSPosed/Vector, then reboot."
-            printf '%s\n' "$TARGET_VC" > "$MODPATH/.companion_installed_vc"
-            chmod 0644 "$MODPATH/.companion_installed_vc"
-        else
-            ui_print "- Companion APK install deferred to next boot (service.sh)."
-        fi
-    fi
-fi
-
+(
+    MODDIR=$MODPATH
+    log() { ui_print "- $*"; }
+    . "$MODDIR/companion.sh" || exit 1
+    install_companion
+) || ui_print "- Companion unavailable, retrying after boot."
 ui_print "- Install complete. Reboot to activate the brightness fix."

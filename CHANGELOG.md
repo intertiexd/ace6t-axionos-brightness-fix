@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.1.0 (2026-12-25)
+- **Verified display readiness (`post-fs-data.sh`):** Checks kernel mount IDs, staging inodes, SELinux labels, and read-only status before publishing `ace6t.brightness_fix.ready=1` (plus legacy `active=200` for `v2.0.0` APKs); leaves foreign mounts untouched and logs LTM failure as degraded without blocking display readiness.
+- **Persistent companion preferences & conservative ownership (`companion.sh`, `service.sh`, `uninstall.sh`):** Unified install policy under `/data/adb/ace6t_brightness_fix/` (`0700`), migrating legacy `no_companion_apk` / `.companion_installed_vc`, verifying `firstInstallTime` + `base.apk` SHA-256 ownership before deferred uninstall, and capturing `pm`/`dumpsys` output through pipes in `service.sh` to avoid Android 16 SELinux `avc` denials on `/dev/` log FDs.
+- **Dual-Sensor ALS hook hardening (`HookInit.java` `v2.1.0`):** Requires `ready=1`, gates partial hook registration with rollback `unhook()`, enforces a 2-sample distinct-timestamp startup gate, adds `10 s` event-driven staleness expiry + fresh-front requirement after dual silence, commits `rearWasDriving` only after successful `invoke`, and fixes timestamp bookkeeping with a `1 s` forward-skew tolerance so timestamps passed to `AutomaticBrightnessController` never move backwards.
+- **Release verification:** Added `verify-apk.sh` pinning the release certificate SHA-256, `aapt2` metadata, single DEX (no stubs), `env:` keystore passwords, and nested-APK verification inside `package.sh`.
+- **Credits:** Hardening & offline verification by **ChatGPT Astra** (building on **Claude Opus**'s reviews), live Android 16 SELinux/timestamp bug discovery & verification by **Gemini Neon**.
+
 ## v2.0.0 (2026-12-23)
 - **True 1,772-nit Apollo `<screenBrightnessMap>`:** Replaced AxionOS's mis-mapped 61-point table (which copied ColorOS logical levels `0..4094 -> 2..783.5 nits`) with a strictly monotone 66-point hardware-DBV map extracted from ColorOS `display_apollo_list_AA607_P_7_A0020_dsc_cmd_mode_panel.xml` (`2.0 -> 783.965 -> 785.0 -> 1,772.0 nits`, `transitionPoint=0.858574`), restoring true HDR headroom and accurate nit scaling.
 - **Outdoor HBM & thermal safety:** Lowered HBM `<minimumLux>` from `10000` to `5000`, extended `<timeMaxSecs>` from `300` to `900` s (15 min per 30 min window), and added `<thermalThrottling>` (`moderate -> ~1,200 nits`, `severe -> 784 nits`, `critical -> 440 nits`).
